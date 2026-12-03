@@ -1,6 +1,9 @@
 <?php
 
 // ENQUEUE CSS_JS
+
+require_once get_template_directory() . '/inc/kpayment-sync.php';
+
 function fruit_scripts(){
     $ver = wp_get_theme()->get('Version'); 
     $url = get_stylesheet_directory_uri();
@@ -1631,4 +1634,6 @@ add_action('wp_ajax_nopriv_custom_upload_slip', 'custom_upload_slip');
 add_action('wp_ajax_custom_upload_slip', 'custom_upload_slip');
 
 define('PLANT_DISABLE_ACF', true);
+
+
 
