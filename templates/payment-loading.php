@@ -22,6 +22,9 @@ $mid = get_field('mid', $branch);
         <div class="info">
             <h3><?php echo __('Processing, please wait', 'karaoke'); ?></h3>
         </div>
+        <div class="back-home">
+            <a href="<?php echo esc_url( home_url('/') ); ?>"><?php echo esc_html__('Back to home', 'karaoke'); ?></a>
+        </div>
     </div>
     <?php if( $type == 'qr' ): ?>  
         <?php
@@ -30,7 +33,8 @@ $mid = get_field('mid', $branch);
             "currency" => 'THB',
             "description" => get_the_title( $pid ),
             "source_type" => "qr",
-            "reference_order" => "BOOKING-".$pid.date('Ymd')
+            // Must be unique per order: the old "BOOKING-{id}{Ymd}" failed when the page was opened twice in a day.
+            "reference_order" => "BOOKING-".$pid."-".current_time('YmdHis')
         );
 
         $curl = curl_init();
@@ -53,8 +57,16 @@ $mid = get_field('mid', $branch);
         
         $response = curl_exec($curl);
         curl_close($curl);
-        $data = json_decode($response);    
-        update_post_meta( $pid, 'transition_id', $data->id );       
+        $data = json_decode($response);
+        if ( is_object( $data ) && !empty( $data->id ) ) {
+            update_post_meta( $pid, 'transition_id', $data->id );
+            // Keep every QR order of this Booking, so Payment Callback can still find one that was paid
+            // even if this page was opened again and a newer order replaced transition_id.
+            add_post_meta( $pid, 'kpayment_qr_orders', $data->id );
+        } else {
+            error_log( '[KPayment Loading] QR order create failed | booking_id=' . absint( $pid ) . ' | response=' . substr( (string) $response, 0, 300 ) );
+            $data = (object) array( 'id' => '' );
+        }
         ?>
         <form method="POST" action="/payment-callback/?logid=<?php echo $pid; ?>&type=qr">
             <script type="text/javascript"
