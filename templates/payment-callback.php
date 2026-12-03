@@ -180,7 +180,9 @@ foreach ($candidate_ids as $candidate_id) {
         'transaction_state' => $state,
         'amount'            => isset($data->amount) ? $data->amount : null,
         'currency'          => isset($data->currency) ? $data->currency : null,
+        'id'                => isset($data->id) ? $data->id : null,
         'order_id'          => isset($data->order_id) ? $data->order_id : null,
+        'reference_order'   => isset($data->reference_order) ? $data->reference_order : null,
         'ref_1'             => isset($data->ref_1) ? $data->ref_1 : null,
         'expected_deposit'  => get_field('deposit', $pid),
     )), $pid, $candidate_id);
@@ -243,6 +245,21 @@ $updated = update_field('field_63e5777ab87d6', 'paid', $pid);
 if (!$updated && (string) get_field('status', $pid) !== 'paid') {
     $payment_log('Could not update ACF status to paid', $pid, $transition_id);
     $redirect_payment($pid);
+}
+
+// KBank reference for this payment, shown in the Booking (ACF "kpayment_ref_number").
+// reference_order is the merchant reference KBank shows in its back office; fall back to the charge / order ID.
+$kpayment_ref = '';
+if (!empty($transaction->reference_order)) {
+    $kpayment_ref = (string) $transaction->reference_order;
+} elseif (!empty($transaction->id)) {
+    $kpayment_ref = (string) $transaction->id;
+} else {
+    $kpayment_ref = (string) $transition_id;
+}
+update_field('kpayment_ref_number', sanitize_text_field($kpayment_ref), $pid);
+if (!empty($transaction->id)) {
+    update_post_meta($pid, 'kpayment_charge_id', sanitize_text_field((string) $transaction->id));
 }
 
 if (!get_post_meta($pid, 'paid_at', true)) {
