@@ -2,7 +2,10 @@
 
 // ENQUEUE CSS_JS
 
-require_once get_template_directory() . '/inc/kpayment-sync.php';
+$kpay_sync_file = __DIR__ . '/inc/kpayment-sync.php';
+if ( file_exists( $kpay_sync_file ) ) {
+    require_once $kpay_sync_file;
+}
 
 function fruit_scripts(){
     $ver = wp_get_theme()->get('Version'); 
