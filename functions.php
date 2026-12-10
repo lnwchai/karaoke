@@ -533,79 +533,77 @@ function redirect_someuser_to_dashboard_page() {
 //add_action( 'admin_init', 'redirect_someuser_to_dashboard_page' );
 
 function change_card_request(){
-    $token = $_POST['token'];
-    $amount = $_POST['amount'];
-    $pid = $_POST['pid'];
-    $currency = $_POST['currency'];
-    $type = $_POST['type'];
-    
-    $branch = get_term_by('slug', get_field('branch', $pid), 'branchs');
-    $secret_key = get_field('secret_key', $branch);
-    $mid = get_field('mid', $branch);
-    $ref_order = 'Order-'.$pid. date_i18n( 'jmYHi', current_time( 'timestamp', 0 ));
-    
-    if( $type == 'DCC' ){
-        $data = array(
-            "amount" => $amount,
-            "currency" => 'THB',
-            "description" => $type,
-            "source_type" => "card",
-            "saveCard" => "true",
-            "mode" => "token",
-            "token" => $token,
-            "dcc_data" => array(
-                "dcc_currency" => $currency
-            ),
-            "reference_order" => $ref_order,
-            "ref_1" => $pid,
-            "additional_data" => array(
-                "mid" => $mid
-            )
-        );
-    }else{
-        $data = array(
-            "amount" => $amount,
-            "currency" => $currency,
-            "description" => $type,
-            "source_type" => "card",
-            "saveCard" => "true",
-            "mode" => "token",
-            "token" => $token,
-            "reference_order" => $ref_order,
-            "ref_1" => $pid,
-            "additional_data" => array(
-                "mid" => $mid
-            )
-        );
+    $token    = isset($_POST['token']) ? sanitize_text_field( wp_unslash( $_POST['token'] ) ) : '';
+    $pid      = isset($_POST['pid']) ? absint( $_POST['pid'] ) : 0;
+    $currency = isset($_POST['currency']) ? strtoupper( sanitize_text_field( wp_unslash( $_POST['currency'] ) ) ) : 'THB';
+    $type     = isset($_POST['type']) && $_POST['type'] === 'DCC' ? 'DCC' : 'MCC';
+
+    if ( ! function_exists( 'kpay_branch_config' ) ) {
+        error_log( '[KPayment Card] inc/kpayment-sync.php is not loaded' );
+        wp_send_json( array( 'status' => 'fail', 'message' => 'Payment is temporarily unavailable.' ) );
+    }
+    if ( ! $pid || get_post_type( $pid ) !== 'booking_logs' || $token === '' ) {
+        wp_send_json( array( 'status' => 'fail', 'message' => 'Invalid booking.' ) );
     }
 
-    $data_string = json_encode( $data );
+    // Amount comes from the server (room deposit, else Booking deposit), not from the browser.
+    $amount = get_field( 'deposit', get_field( 'room', $pid ) );
+    if ( $amount === null || $amount === false || $amount === '' ) {
+        $amount = get_field( 'deposit', $pid );
+    }
+    $amount = str_replace( array( ',', ' ' ), '', (string) $amount );
+
+    // Production / Sandbox keys and host from the branch "Status" field (see inc/kpayment-sync.php).
+    $kpay       = kpay_branch_config( $pid );
+    $secret_key = $kpay['secret_key'];
+    $mid        = $kpay['mid'];
+    $ref_order  = 'Order-'.$pid. date_i18n( 'jmYHi', current_time( 'timestamp', 0 ));
+
+    $data = array(
+        "amount"          => $amount,
+        "currency"        => ( $type == 'DCC' ) ? 'THB' : $currency,
+        "description"     => $type,
+        "source_type"     => "card",
+        "saveCard"        => "true",
+        "mode"            => "token",
+        "token"           => $token,
+        "reference_order" => $ref_order,
+        "ref_1"           => $pid,
+        "additional_data" => array(
+            "mid" => $mid
+        )
+    );
+    if ( $type == 'DCC' ) {
+        $data['dcc_data'] = array( "dcc_currency" => $currency );
+    }
+
     $head = array(
         'Cache-Control:no-cache',
-        'x-api-key: '.$secret_key, 
+        'x-api-key: '.$secret_key,
         'Content-Type: application/json'
     );
-        
 
     $curl = curl_init();
-    $live = 'https://kpaymentgateway-services.kasikornbank.com/card/v2/charge';
-    $dev = 'https://dev-kpaymentgateway-services.kasikornbank.com/card/v2/charge';
-                
-    curl_setopt( $curl, CURLOPT_URL, $live );
+    curl_setopt( $curl, CURLOPT_URL, $kpay['api_host'] . '/card/v2/charge' );
     curl_setopt( $curl, CURLOPT_RETURNTRANSFER, true );
     curl_setopt( $curl, CURLOPT_MAXREDIRS, 10 );
     curl_setopt( $curl, CURLOPT_TIMEOUT, 30 );
     curl_setopt( $curl, CURLOPT_FOLLOWLOCATION, true );
     curl_setopt( $curl, CURLOPT_HTTP_VERSION, CURL_HTTP_VERSION_1_1 );
     curl_setopt( $curl, CURLOPT_CUSTOMREQUEST, 'POST' );
-    curl_setopt( $curl, CURLOPT_POSTFIELDS, $data_string );
+    curl_setopt( $curl, CURLOPT_POSTFIELDS, json_encode( $data ) );
     curl_setopt( $curl, CURLOPT_HTTPHEADER, $head );
 
     $response = curl_exec($curl);
-    $data = json_decode($response);    
-    
     curl_close($curl);
-    update_post_meta( $pid, 'transition_id', $data->id ); 
+    $result = json_decode($response);
+
+    if ( is_object( $result ) && ! empty( $result->id ) ) {
+        update_post_meta( $pid, 'transition_id', $result->id );
+        update_post_meta( $pid, 'kpayment_env', $kpay['env'] );
+    } else {
+        error_log( '[KPayment Card] charge create failed (' . $kpay['env'] . ') | booking_id=' . $pid . ' | response=' . substr( (string) $response, 0, 300 ) );
+    }
 
     echo $response;
     exit();
@@ -1637,6 +1635,3 @@ add_action('wp_ajax_nopriv_custom_upload_slip', 'custom_upload_slip');
 add_action('wp_ajax_custom_upload_slip', 'custom_upload_slip');
 
 define('PLANT_DISABLE_ACF', true);
-
-
-

@@ -3,15 +3,30 @@
  * Template Name: Payment Loading
  */
 
-$pid = isset($_GET['logid']) ? intval($_GET['logid']) : '';
+$pid  = isset($_GET['logid']) ? absint($_GET['logid']) : 0;
 $type = isset($_GET['type']) ? sanitize_text_field($_GET['type']) : 'qr';
 $room = get_field('room', $pid);
-$amount = get_field('deposit', $room);
 
-$branch = get_term_by('slug', get_field('branch', $pid), 'branchs');
-$secret_key = get_field('secret_key', $branch);
-$public_key = get_field('public_key', $branch);
-$mid = get_field('mid', $branch);
+// Deposit of the room; fall back to the deposit saved on the Booking itself.
+$amount = get_field('deposit', $room);
+if ($amount === null || $amount === false || $amount === '') {
+    $amount = get_field('deposit', $pid);
+}
+$amount = str_replace(array(',', ' '), '', (string) $amount);
+
+// Production / Sandbox keys and hosts, chosen by the branch "Status" field (pro / san).
+// kpay_branch_config() is in inc/kpayment-sync.php (loaded from functions.php).
+if (function_exists('kpay_branch_config')) {
+    $kpay = kpay_branch_config($pid);
+} else {
+    error_log('[KPayment Loading] inc/kpayment-sync.php is not loaded');
+    wp_die(esc_html__('Payment is temporarily unavailable. Please try again later.', 'karaoke'));
+}
+$secret_key = $kpay['secret_key'];
+$public_key = $kpay['public_key'];
+$mid        = $kpay['mid'];
+$kpay_js    = $kpay['ui_host'] . '/ui/v2/kpayment.min.js';
+$branch_label = strtoupper((string) get_field('branch', $pid)) . ($kpay['env'] === 'san' ? ' SANDBOX' : '');
 ?>
 <?php get_header(); ?>
 <main id="main" class="site-main page-main">
@@ -26,7 +41,7 @@ $mid = get_field('mid', $branch);
             <a href="<?php echo esc_url( home_url('/') ); ?>"><?php echo esc_html__('Back to home', 'karaoke'); ?></a>
         </div>
     </div>
-    <?php if( $type == 'qr' ): ?>  
+    <?php if( $type == 'qr' ): ?>
         <?php
         $field = array(
             "amount" => $amount,
@@ -38,13 +53,13 @@ $mid = get_field('mid', $branch);
         );
 
         $curl = curl_init();
-        
+
         curl_setopt_array($curl, array(
-            CURLOPT_URL => 'https://kpaymentgateway-services.kasikornbank.com/qr/v2/order',
+            CURLOPT_URL => $kpay['api_host'] . '/qr/v2/order',
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_ENCODING => '',
             CURLOPT_MAXREDIRS => 10,
-            CURLOPT_TIMEOUT => 0,
+            CURLOPT_TIMEOUT => 30,
             CURLOPT_FOLLOWLOCATION => true,
             CURLOPT_HTTP_VERSION => CURL_HTTP_VERSION_1_1,
             CURLOPT_CUSTOMREQUEST => 'POST',
@@ -54,7 +69,7 @@ $mid = get_field('mid', $branch);
                 'x-api-key: ' .  $secret_key
             ),
         ));
-        
+
         $response = curl_exec($curl);
         curl_close($curl);
         $data = json_decode($response);
@@ -63,31 +78,32 @@ $mid = get_field('mid', $branch);
             // Keep every QR order of this Booking, so Payment Callback can still find one that was paid
             // even if this page was opened again and a newer order replaced transition_id.
             add_post_meta( $pid, 'kpayment_qr_orders', $data->id );
+            update_post_meta( $pid, 'kpayment_env', $kpay['env'] );
         } else {
-            error_log( '[KPayment Loading] QR order create failed | booking_id=' . absint( $pid ) . ' | response=' . substr( (string) $response, 0, 300 ) );
+            error_log( '[KPayment Loading] QR order create failed (' . $kpay['env'] . ') | booking_id=' . absint( $pid ) . ' | response=' . substr( (string) $response, 0, 300 ) );
             $data = (object) array( 'id' => '' );
         }
         ?>
         <form method="POST" action="/payment-callback/?logid=<?php echo $pid; ?>&type=qr">
             <script type="text/javascript"
-                src="https://kpaymentgateway.kasikornbank.com/ui/v2/kpayment.min.js"
-                data-apikey="<?php echo $public_key; ?>"
-                data-amount="<?php echo $amount ?>"
+                src="<?php echo esc_url( $kpay_js ); ?>"
+                data-apikey="<?php echo esc_attr( $public_key ); ?>"
+                data-amount="<?php echo esc_attr( $amount ); ?>"
                 data-currency="THB"
                 data-payment-methods="qr"
-                data-name="URBAN BUSSINESS GROUP ( QR <?php echo strtoupper(get_field('branch', $pid)) ?> )" 
-                data-order-id="<?php echo $data->id ?>">
+                data-name="URBAN BUSSINESS GROUP ( QR <?php echo esc_attr( $branch_label ); ?> )"
+                data-order-id="<?php echo esc_attr( $data->id ); ?>">
             </script>
         </form>
     <?php else: ?>
         <form method="POST" onsubmit="return kpaymentForm( this );" >
-            <script type="text/javascript" src="https://kpaymentgateway.kasikornbank.com/ui/v2/kpayment.min.js"
-            data-apikey="<?php echo $public_key; ?>"
-            data-amount="<?php echo $amount ?>"
+            <script type="text/javascript" src="<?php echo esc_url( $kpay_js ); ?>"
+            data-apikey="<?php echo esc_attr( $public_key ); ?>"
+            data-amount="<?php echo esc_attr( $amount ); ?>"
             data-currency="THB"
             data-payment-methods="card"
-            data-name="URBAN BUSSINESS GROUP ( <?php echo strtoupper(get_field('branch', $pid)) ?> )"
-            data-mid="<?php echo $mid ?>">
+            data-name="URBAN BUSSINESS GROUP ( <?php echo esc_attr( $branch_label ); ?> )"
+            data-mid="<?php echo esc_attr( $mid ); ?>">
             </script>
             <input type="hidden" class="payment-id" value="<?php echo $pid; ?>">
         </form>

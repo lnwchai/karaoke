@@ -10,7 +10,7 @@
  *     find the Booking; payment is always re-checked with the KBank API, never trusted from the request.
  *
  * Include from functions.php:
- *     require_once get_template_directory() . '/inc/kpayment-sync.php';
+ *     require_once __DIR__ . '/inc/kpayment-sync.php';
  */
 
 if (!defined('ABSPATH')) {
@@ -29,27 +29,68 @@ function kpay_log($message, $booking_id = 0, $transaction_id = '') {
     ));
 }
 
-function kpay_branch_secret_key($pid) {
+/**
+ * KBank settings of a Booking's branch, Production or Sandbox.
+ *
+ * Environment:
+ *  - $id contains "_test_" -> Sandbox, "_prod_" -> Production (an existing transaction is always
+ *    checked where it was created, even if the branch Status was changed afterwards);
+ *  - otherwise the branch ACF "status" field: "san" = Sandbox, anything else = Production.
+ *
+ * Returns array: env ('pro'|'san'), secret_key, public_key, mid, api_host, ui_host.
+ */
+function kpay_branch_config($pid, $id = '') {
+    $cfg = array(
+        'env'        => 'pro',
+        'secret_key' => '',
+        'public_key' => '',
+        'mid'        => '',
+        'api_host'   => 'https://kpaymentgateway-services.kasikornbank.com',
+        'ui_host'    => 'https://kpaymentgateway.kasikornbank.com',
+    );
+
     $slug   = get_field('branch', $pid);
     $branch = $slug ? get_term_by('slug', $slug, 'branchs') : false;
     if (!$branch || is_wp_error($branch)) {
-        return '';
+        return $cfg;
     }
-    $key = (string) get_field('secret_key', 'branchs_' . $branch->term_id);
-    if ($key === '') {
-        $key = (string) get_field('secret_key', $branch);
+
+    $acf_id = 'branchs_' . $branch->term_id;
+    $get = function ($name) use ($acf_id, $branch) {
+        $v = get_field($name, $acf_id);
+        if ($v === null || $v === false || $v === '') {
+            $v = get_field($name, $branch);
+        }
+        return trim((string) $v);
+    };
+
+    $id = (string) $id;
+    if (strpos($id, '_test_') !== false) {
+        $env = 'san';
+    } elseif (strpos($id, '_prod_') !== false) {
+        $env = 'pro';
+    } else {
+        $env = ($get('status') === 'san') ? 'san' : 'pro';
     }
-    return $key;
+
+    $sfx = ($env === 'san') ? '_sanbox' : '';
+    $cfg['env']        = $env;
+    $cfg['secret_key'] = $get('secret_key' . $sfx);
+    $cfg['public_key'] = $get('public_key' . $sfx);
+    $cfg['mid']        = $get('mid' . $sfx);
+    if ($env === 'san') {
+        $cfg['api_host'] = 'https://dev-kpaymentgateway-services.kasikornbank.com';
+        $cfg['ui_host']  = 'https://dev-kpaymentgateway.kasikornbank.com';
+    }
+    return $cfg;
 }
 
 /**
  * Ask KBank about one transaction ID. Returns the decoded object or null.
  */
-function kpay_inquiry($id, $secret_key, $is_qr) {
+function kpay_inquiry($id, $cfg, $is_qr) {
     // QR order/charge IDs use the "Inquiry QR Transaction" endpoint; card charges use the card endpoint.
-    $url = $is_qr
-        ? 'https://kpaymentgateway-services.kasikornbank.com/qr/v2/qr/' . rawurlencode($id)
-        : 'https://kpaymentgateway-services.kasikornbank.com/card/v2/charge/' . rawurlencode($id);
+    $url = $cfg['api_host'] . ($is_qr ? '/qr/v2/qr/' : '/card/v2/charge/') . rawurlencode($id);
 
     $response = wp_remote_get($url, array(
         'timeout'     => 20,
@@ -58,7 +99,7 @@ function kpay_inquiry($id, $secret_key, $is_qr) {
             'Accept'        => 'application/json',
             'Content-Type'  => 'application/json',
             'Cache-Control' => 'no-cache',
-            'x-api-key'     => $secret_key,
+            'x-api-key'     => $cfg['secret_key'],
         ),
     ));
 
@@ -85,12 +126,6 @@ function kpay_verify_booking($pid, $extra_ids = array()) {
         return true;
     }
 
-    $secret_key = kpay_branch_secret_key($pid);
-    if ($secret_key === '') {
-        kpay_log('Branch Secret Key is missing', $pid);
-        return false;
-    }
-
     $transition_id = (string) get_post_meta($pid, 'transition_id', true);
     $known_orders  = array_values(array_unique(array_filter(array_map('strval', array_merge(
         array($transition_id),
@@ -107,7 +142,12 @@ function kpay_verify_booking($pid, $extra_ids = array()) {
     $is_qr_booking = (bool) array_filter($known_orders, function ($o) { return strpos($o, 'order_') === 0; });
 
     foreach ($candidates as $id) {
-        $data = kpay_inquiry($id, $secret_key, $is_qr_booking || strpos($id, 'order_') === 0);
+        $cfg = kpay_branch_config($pid, $id);
+        if ($cfg['secret_key'] === '') {
+            kpay_log('Branch Secret Key is missing (' . $cfg['env'] . ')', $pid, $id);
+            continue;
+        }
+        $data = kpay_inquiry($id, $cfg, $is_qr_booking || strpos($id, 'order_') === 0);
         if (!$data) {
             continue;
         }
@@ -153,6 +193,7 @@ function kpay_verify_booking($pid, $extra_ids = array()) {
         update_field('kpayment_ref_number', sanitize_text_field($ref), $pid);
         if (!empty($data->id)) {
             update_post_meta($pid, 'kpayment_charge_id', sanitize_text_field((string) $data->id));
+            update_post_meta($pid, 'kpayment_env', $cfg['env']);
         }
         if (!get_post_meta($pid, 'paid_at', true)) {
             update_post_meta($pid, 'paid_at', current_time('mysql'));
@@ -221,6 +262,13 @@ add_action('rest_api_init', function () {
             $order_id  = isset($body['order_id']) ? sanitize_text_field((string) $body['order_id']) : '';
             $ref_1     = isset($body['ref_1']) ? absint($body['ref_1']) : 0;
 
+            kpay_log(sprintf('Webhook received; order_id=%s, ref_1=%s, status=%s, state=%s',
+                $order_id,
+                $ref_1,
+                isset($body['status']) ? sanitize_text_field((string) $body['status']) : '',
+                isset($body['transaction_state']) ? sanitize_text_field((string) $body['transaction_state']) : ''
+            ), $ref_1, $charge_id);
+
             // Find the Booking: card charge -> ref_1 / transition_id; QR -> order ID history.
             $pid = 0;
             if ($ref_1 && get_post_type($ref_1) === KPAY_BOOKING_POST_TYPE) {
@@ -248,7 +296,8 @@ add_action('rest_api_init', function () {
                 return new WP_REST_Response(array('received' => true), 200);
             }
 
-            kpay_verify_booking($pid, array($charge_id, $order_id));
+            $paid = kpay_verify_booking($pid, array($charge_id, $order_id));
+            kpay_log('Webhook processed; booking ' . ($paid ? 'paid' : 'not paid'), $pid, $charge_id);
             return new WP_REST_Response(array('received' => true), 200);
         },
     ));

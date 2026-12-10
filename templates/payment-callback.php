@@ -96,15 +96,46 @@ if (!$branch || is_wp_error($branch)) {
     $redirect_payment($pid);
 }
 
-// Same key that change_card_request() / Payment Loading used to create the charge or QR order.
-$secret_key = (string) get_field('secret_key', 'branchs_' . $branch->term_id);
+/*
+ * Production / Sandbox.
+ * Branch (taxonomy "branchs") ACF fields:
+ *   status            : pro = Production, san = Sandbox
+ *   secret_key        : production secret key
+ *   secret_key_sanbox : sandbox secret key
+ *
+ * The saved transaction ID decides first, because KBank IDs carry the environment
+ * ("chrg_test_..." / "order_test_..." in Sandbox, "..._prod_..." in Production). A booking
+ * made while the branch was in Sandbox is still checked against Sandbox after the branch
+ * is switched back to Production, and the other way round.
+ * The branch setting is used only when the ID does not say.
+ */
+$branch_acf_id = 'branchs_' . $branch->term_id;
+$branch_mode   = (string) get_field('status', $branch_acf_id);
+if ($branch_mode === '') {
+    $branch_mode = (string) get_field('status', $branch);
+}
+
+if (strpos($transition_id, '_test_') !== false) {
+    $kpay_env = 'san';
+} elseif (strpos($transition_id, '_prod_') !== false) {
+    $kpay_env = 'pro';
+} else {
+    $kpay_env = ($branch_mode === 'san') ? 'san' : 'pro';
+}
+
+$key_field  = ($kpay_env === 'san') ? 'secret_key_sanbox' : 'secret_key';
+$secret_key = (string) get_field($key_field, $branch_acf_id);
 if ($secret_key === '') {
-    $secret_key = (string) get_field('secret_key', $branch);
+    $secret_key = (string) get_field($key_field, $branch);
 }
 if ($secret_key === '') {
-    $payment_log('Branch Secret Key is missing', $pid, $transition_id);
+    $payment_log('Branch ' . $key_field . ' is missing (' . $kpay_env . ')', $pid, $transition_id);
     $redirect_payment($pid);
 }
+
+$kpay_host = ($kpay_env === 'san')
+    ? 'https://dev-kpaymentgateway-services.kasikornbank.com'
+    : 'https://kpaymentgateway-services.kasikornbank.com';
 
 // Pick the endpoint from the saved ID itself: QR orders are "order_...", card charges are "chrg_...".
 if (strpos($transition_id, 'order_') === 0) {
@@ -137,8 +168,8 @@ if ($type === 'qr') {
 }
 
 $endpoint = ($type === 'qr')
-    ? 'https://kpaymentgateway-services.kasikornbank.com/qr/v2/qr/'
-    : 'https://kpaymentgateway-services.kasikornbank.com/card/v2/charge/';
+    ? $kpay_host . '/qr/v2/qr/'
+    : $kpay_host . '/card/v2/charge/';
 
 // Paid states. Settled / Captured cover a revisit after KBank's settlement.
 $paid_states = array('authorized', 'captured', 'settled');
@@ -174,7 +205,7 @@ foreach ($candidate_ids as $candidate_id) {
     $state      = isset($data->transaction_state) ? strtolower((string) $data->transaction_state) : 'missing';
 
     // Debug: what KBank returned (no card data / keys). Remove once QR and card are confirmed.
-    $payment_log('KBank response (' . $type . '): ' . wp_json_encode(array(
+    $payment_log('KBank response (' . $type . ', ' . $kpay_env . '): ' . wp_json_encode(array(
         'fields'            => array_keys(get_object_vars($data)),
         'status'            => $api_status,
         'transaction_state' => $state,
@@ -262,6 +293,8 @@ if (!empty($transaction->id)) {
     update_post_meta($pid, 'kpayment_charge_id', sanitize_text_field((string) $transaction->id));
 }
 
+update_post_meta($pid, 'kpayment_env', $kpay_env);
+
 if (!get_post_meta($pid, 'paid_at', true)) {
     update_post_meta($pid, 'paid_at', current_time('mysql'));
 }
@@ -278,5 +311,5 @@ if (get_post_status($pid) !== 'publish') {
     }
 }
 
-$payment_log('Payment verified and booking marked paid', $pid, $transition_id);
+$payment_log('Payment verified and booking marked paid (' . $kpay_env . ')', $pid, $transition_id);
 $redirect_success($pid);

@@ -106,9 +106,17 @@
 
 
 
-                <?php $term_list = get_the_terms( $room, 'branchs' );
-                      $payment = get_field('bank_name', $term_list[0]);
-                      $mid = get_field('mid', $term_list[0]);   
+                <?php
+                    $term_list   = get_the_terms( $room, 'branchs' );
+                    $branch_term = ( $term_list && ! is_wp_error( $term_list ) ) ? $term_list[0] : null;
+
+                    $payment = $branch_term ? get_field( 'bank_name', $branch_term ) : '';
+
+                    // Production / Sandbox ตามค่า Status ของสาขา (pro / san)
+                    $kpay_mode = $branch_term ? get_field( 'status', $branch_term ) : 'pro';
+                    $mid       = $branch_term
+                        ? get_field( $kpay_mode === 'san' ? 'mid_sanbox' : 'mid', $branch_term )
+                        : '';
                 ?>
 
 
