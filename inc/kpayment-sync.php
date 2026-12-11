@@ -49,9 +49,15 @@ function kpay_branch_config($pid, $id = '') {
         'ui_host'    => 'https://kpaymentgateway.kasikornbank.com',
     );
 
+    $id = (string) $id;
+    if (strpos($id, '_test_') !== false) {
+        $cfg['env'] = 'san';
+    }
+
     $slug   = get_field('branch', $pid);
     $branch = $slug ? get_term_by('slug', $slug, 'branchs') : false;
     if (!$branch || is_wp_error($branch)) {
+        kpay_log('Branch not found for booking; branch=' . (string) $slug, $pid, $id);
         return $cfg;
     }
 
@@ -64,7 +70,6 @@ function kpay_branch_config($pid, $id = '') {
         return trim((string) $v);
     };
 
-    $id = (string) $id;
     if (strpos($id, '_test_') !== false) {
         $env = 'san';
     } elseif (strpos($id, '_prod_') !== false) {
@@ -251,54 +256,89 @@ add_action('kpay_sync_pending', function () {
  * 2) Webhook: KBank Notify URL -> https://booking.karaoke.co.th/wp-json/kpayment/v1/notify
  * --------------------------------------------------------------------- */
 
+/**
+ * Handle one KBank notify payload (array). Always returns normally; callers answer HTTP 200.
+ */
+function kpay_handle_notify($body, $source) {
+    $body      = is_array($body) ? $body : array();
+    $charge_id = isset($body['id']) ? sanitize_text_field((string) $body['id']) : '';
+    $order_id  = isset($body['order_id']) ? sanitize_text_field((string) $body['order_id']) : '';
+    $ref_1     = isset($body['ref_1']) ? absint($body['ref_1']) : 0;
+
+    kpay_log(sprintf('Webhook received (%s); order_id=%s, ref_1=%s, status=%s, state=%s',
+        $source,
+        $order_id,
+        $ref_1,
+        isset($body['status']) ? sanitize_text_field((string) $body['status']) : '',
+        isset($body['transaction_state']) ? sanitize_text_field((string) $body['transaction_state']) : ''
+    ), $ref_1, $charge_id);
+
+    // Find the Booking: card charge -> ref_1 / transition_id; QR -> order ID history.
+    $pid = 0;
+    if ($ref_1 && get_post_type($ref_1) === KPAY_BOOKING_POST_TYPE) {
+        $pid = $ref_1;
+    }
+    foreach (array(array('transition_id', $charge_id), array('transition_id', $order_id), array('kpayment_qr_orders', $order_id)) as $lookup) {
+        if ($pid || $lookup[1] === '') {
+            continue;
+        }
+        $found = get_posts(array(
+            'post_type'        => KPAY_BOOKING_POST_TYPE,
+            'post_status'      => 'any',
+            'fields'           => 'ids',
+            'numberposts'      => 1,
+            'no_found_rows'    => true,
+            'suppress_filters' => true,
+            'meta_key'         => $lookup[0],
+            'meta_value'       => $lookup[1],
+        ));
+        $pid = $found ? (int) $found[0] : 0;
+    }
+
+    if (!$pid) {
+        kpay_log('Webhook: booking not found; order_id=' . $order_id, 0, $charge_id);
+        return;
+    }
+
+    $paid = kpay_verify_booking($pid, array($charge_id, $order_id));
+    kpay_log('Webhook processed; booking ' . ($paid ? 'paid' : 'not paid'), $pid, $charge_id);
+}
+
+// 2a) REST route: https://booking.karaoke.co.th/wp-json/kpayment/v1/notify
 add_action('rest_api_init', function () {
     register_rest_route('kpayment/v1', '/notify', array(
         'methods'             => 'POST',
         'permission_callback' => '__return_true', // payload is never trusted; we re-check with KBank
         'callback'            => function (WP_REST_Request $request) {
-            $body      = $request->get_json_params();
-            $body      = is_array($body) ? $body : $request->get_params();
-            $charge_id = isset($body['id']) ? sanitize_text_field((string) $body['id']) : '';
-            $order_id  = isset($body['order_id']) ? sanitize_text_field((string) $body['order_id']) : '';
-            $ref_1     = isset($body['ref_1']) ? absint($body['ref_1']) : 0;
-
-            kpay_log(sprintf('Webhook received; order_id=%s, ref_1=%s, status=%s, state=%s',
-                $order_id,
-                $ref_1,
-                isset($body['status']) ? sanitize_text_field((string) $body['status']) : '',
-                isset($body['transaction_state']) ? sanitize_text_field((string) $body['transaction_state']) : ''
-            ), $ref_1, $charge_id);
-
-            // Find the Booking: card charge -> ref_1 / transition_id; QR -> order ID history.
-            $pid = 0;
-            if ($ref_1 && get_post_type($ref_1) === KPAY_BOOKING_POST_TYPE) {
-                $pid = $ref_1;
-            }
-            foreach (array(array('transition_id', $charge_id), array('transition_id', $order_id), array('kpayment_qr_orders', $order_id)) as $lookup) {
-                if ($pid || $lookup[1] === '') {
-                    continue;
-                }
-                $found = get_posts(array(
-                    'post_type'        => KPAY_BOOKING_POST_TYPE,
-                    'post_status'      => 'any',
-                    'fields'           => 'ids',
-                    'numberposts'      => 1,
-                    'no_found_rows'    => true,
-                    'suppress_filters' => true,
-                    'meta_key'         => $lookup[0],
-                    'meta_value'       => $lookup[1],
-                ));
-                $pid = $found ? (int) $found[0] : 0;
-            }
-
-            if (!$pid) {
-                kpay_log('Webhook: booking not found; order_id=' . $order_id, 0, $charge_id);
-                return new WP_REST_Response(array('received' => true), 200);
-            }
-
-            $paid = kpay_verify_booking($pid, array($charge_id, $order_id));
-            kpay_log('Webhook processed; booking ' . ($paid ? 'paid' : 'not paid'), $pid, $charge_id);
+            $body = $request->get_json_params();
+            kpay_handle_notify(is_array($body) ? $body : $request->get_params(), 'rest');
             return new WP_REST_Response(array('received' => true), 200);
         },
     ));
+});
+
+// 2b) URL given to KBank: https://booking.karaoke.co.th/payment-notify  (POST only; GET falls through to WordPress)
+// Runs on wp_loaded (after init), so ACF get_field() is ready; on early init it returns empty values.
+add_action('wp_loaded', function () {
+    if (!isset($_SERVER['REQUEST_METHOD']) || strtoupper($_SERVER['REQUEST_METHOD']) !== 'POST') {
+        return;
+    }
+    $path = parse_url(isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '', PHP_URL_PATH);
+    if (untrailingslashit((string) $path) !== '/payment-notify') {
+        return;
+    }
+
+    $raw  = file_get_contents('php://input');
+    $body = json_decode((string) $raw, true);
+    if (!is_array($body)) {
+        $body = wp_unslash($_POST);
+    }
+
+    kpay_handle_notify($body, 'payment-notify');
+
+    nocache_headers();
+    status_header(200);
+    header('Content-Type: application/json; charset=UTF-8');
+    echo wp_json_encode(array('received' => true));
+    exit;
 });
