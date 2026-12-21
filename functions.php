@@ -20,6 +20,31 @@ function fruit_scripts(){
 }
 add_action('wp_enqueue_scripts', 'fruit_scripts', 20);
 
+/**
+ * จำนวนคนที่ลูกค้าเลือก => ค่า room_size ที่ให้แสดง
+ * แก้ map ตรงนี้ที่เดียว ถ้าต้องการเปลี่ยนว่าช่วงไหนแสดงห้องขนาดไหน
+ */
+function karaoke_room_size_by_people( $people ){
+    $map = array(
+        '1-5'   => array(1),
+        '6-8'   => array(2),
+        '9-12'  => array(3),
+        '13-15' => array(4),
+        '16-20' => array(5),
+        '21-25' => array(5),
+    );
+    return isset( $map[ $people ] ) ? $map[ $people ] : array(0);
+}
+
+function karaoke_room_size_meta_query( $people ){
+    return array(
+        'key'     => 'room_size',
+        'value'   => karaoke_room_size_by_people( $people ),
+        'compare' => 'IN',
+        'type'    => 'NUMERIC',
+    );
+}
+
 function get_all_branch(){
     $date = isset($_POST['date']) ? sanitize_text_field($_POST['date']) : 'none';
     $people = isset($_POST['num']) ? sanitize_text_field($_POST['num']) : 'none';
@@ -49,11 +74,7 @@ function get_all_branch(){
                                 'post_type'  => 'room',
                                 'posts_per_page' => -1,
                                 'meta_query' => array(
-                                    array(
-                                        'key' => 'rang',
-                                        'value' => $people,
-                                        'compare' => 'LIKE'
-                                    )
+                                    karaoke_room_size_meta_query( $people )
                                 ),
                                 'tax_query' => array(
                                     array(
@@ -100,11 +121,7 @@ function get_rooms_by_branch(){
         'post_type'  => 'room',
         'posts_per_page' => -1,
         'meta_query' => array(
-            array(
-                'key' => 'rang',
-                'value' => $people,
-                'compare' => 'LIKE'
-            )
+            karaoke_room_size_meta_query( $people )
         ),
         'tax_query' => array(
             array(
@@ -1153,242 +1170,45 @@ function custom_email_contents( $logid ){
 function get_people_number(){
     $branch = isset($_POST['location']) ? sanitize_text_field($_POST['location']) : 'none';
     $date = isset($_POST['date']) ? sanitize_text_field($_POST['date']) : 'none';
-    ?>                           
-    
-    <?php
-    $args = array(
-        'post_type'  => 'room',
-        'posts_per_page' => -1,
-        'meta_query' => array(
-            array(
-                'key' => 'rang',
-                'value' => '1-5',
-                'compare' => 'LIKE'
-            )
-        ),
-        'tax_query' => array(
-            array(
-                'taxonomy' => 'branchs',
-                'field'    => 'slug',
-                'terms'    => $branch,
-            )
-        ),
-    );
-    $the_query = new WP_Query( $args );
-    $room_s = false;
-    if( $the_query->have_posts() ){
-        while ( $the_query->have_posts() ) {
-            $the_query->the_post();
-            $check_booking = check_room_has_booking($date, get_the_ID());
-            if( $check_booking <= 0 ){
-                $room_s = true;
-            }
-        }
-        wp_reset_postdata();
-    }
-    ?>
-    <div class="radio-group">
-        <input type="radio" class="people-num" name="num" value="<?php echo $room_s == false ? 'not-data': '1-5'; ?>">
-        <div class="detail">
-            <h3>1-5</h3>
-        </div>
-    </div>
 
-    <?php
-    $args = array(
-        'post_type'  => 'room',
-        'posts_per_page' => -1,
-        'meta_query' => array(
-            array(
-                'key' => 'rang',
-                'value' => '6-8',
-                'compare' => 'LIKE'
-            )
-        ),
-        'tax_query' => array(
-            array(
-                'taxonomy' => 'branchs',
-                'field'    => 'slug',
-                'terms'    => $branch,
-            )
-        ),
-    );
-    $the_query = new WP_Query( $args );
-    $room_m = false;
-    if( $the_query->have_posts() ){
-        while ( $the_query->have_posts() ) {
-            $the_query->the_post();
-            $check_booking = check_room_has_booking($date, get_the_ID());
-            if( $check_booking <= 0 ){
-                $room_m = true;
-            }
-        }
-        wp_reset_postdata();
-    }
-    ?>
-    <div class="radio-group">
-        <input type="radio" class="people-num" name="num" value="<?php echo $room_m == false ? 'not-data': '6-8'; ?>">
-        <div class="detail">
-            <h3>6-8</h3>
-        </div>
-    </div>
+    $ranges = array( '1-5', '6-8', '9-12', '13-15', '16-20', '21-25' );
 
-    <?php
-    $args = array(
-        'post_type'  => 'room',
-        'posts_per_page' => -1,
-        'meta_query' => array(
-            array(
-                'key' => 'rang',
-                'value' => '9-12',
-                'compare' => 'LIKE'
-            )
-        ),
-        'tax_query' => array(
-            array(
-                'taxonomy' => 'branchs',
-                'field'    => 'slug',
-                'terms'    => $branch,
-            )
-        ),
-    );
-    $the_query = new WP_Query( $args );
-    $room_l = false;
-    if( $the_query->have_posts() ){
-        while ( $the_query->have_posts() ) {
-            $the_query->the_post();
-            $check_booking = check_room_has_booking($date, get_the_ID());
-            if( $check_booking <= 0 ){
-                $room_l = true;
+    foreach ( $ranges as $range ) {
+        $args = array(
+            'post_type'  => 'room',
+            'posts_per_page' => -1,
+            'meta_query' => array(
+                karaoke_room_size_meta_query( $range )
+            ),
+            'tax_query' => array(
+                array(
+                    'taxonomy' => 'branchs',
+                    'field'    => 'slug',
+                    'terms'    => $branch,
+                )
+            ),
+        );
+        $the_query = new WP_Query( $args );
+        $has_room = false;
+        if( $the_query->have_posts() ){
+            while ( $the_query->have_posts() ) {
+                $the_query->the_post();
+                $check_booking = check_room_has_booking($date, get_the_ID());
+                if( $check_booking <= 0 ){
+                    $has_room = true;
+                }
             }
+            wp_reset_postdata();
         }
-        wp_reset_postdata();
-    }
-    ?>
+        ?>
     <div class="radio-group">
-        <input type="radio" class="people-num" name="num" value="<?php echo $room_l == false ? 'not-data': '9-12'; ?>">
+        <input type="radio" class="people-num" name="num" value="<?php echo $has_room == false ? 'not-data' : $range; ?>">
         <div class="detail">
-            <h3>9-12</h3>
+            <h3><?php echo $range; ?></h3>
         </div>
     </div>
-
-    <?php
-    $args = array(
-        'post_type'  => 'room',
-        'posts_per_page' => -1,
-        'meta_query' => array(
-            array(
-                'key' => 'rang',
-                'value' => '13-15',
-                'compare' => 'LIKE'
-            )
-        ),
-        'tax_query' => array(
-            array(
-                'taxonomy' => 'branchs',
-                'field'    => 'slug',
-                'terms'    => $branch,
-            )
-        ),
-    );
-    $the_query = new WP_Query( $args );
-    $room_xl = false;
-    if( $the_query->have_posts() ){
-        while ( $the_query->have_posts() ) {
-            $the_query->the_post();
-            $check_booking = check_room_has_booking($date, get_the_ID());
-            if( $check_booking <= 0 ){
-                $room_xl = true;
-            }
-        }
-        wp_reset_postdata();
+        <?php
     }
-    ?>
-    <div class="radio-group">
-        <input type="radio" class="people-num" name="num" value="<?php echo $room_xl == false ? 'not-data': '13-15'; ?>">
-        <div class="detail">
-            <h3>13-15</h3>
-        </div>
-    </div>
-
-    <?php
-    $args = array(
-        'post_type'  => 'room',
-        'posts_per_page' => -1,
-        'meta_query' => array(
-            array(
-                'key' => 'rang',
-                'value' => '16-20',
-                'compare' => 'LIKE'
-            )
-        ),
-        'tax_query' => array(
-            array(
-                'taxonomy' => 'branchs',
-                'field'    => 'slug',
-                'terms'    => $branch,
-            )
-        ),
-    );
-    $the_query = new WP_Query( $args );
-    $room_xxl = false;
-    if( $the_query->have_posts() ){
-        while ( $the_query->have_posts() ) {
-            $the_query->the_post();
-            $check_booking = check_room_has_booking($date, get_the_ID());
-            if( $check_booking <= 0 ){
-                $room_xxl = true;
-            }
-        }
-        wp_reset_postdata();
-    }
-    ?>
-    <div class="radio-group">
-        <input type="radio" class="people-num" name="num" value="<?php echo $room_xxl == false ? 'not-data': '16-20'; ?>">
-        <div class="detail">
-            <h3>16-20</h3>
-        </div>
-    </div>
-
-    <?php
-    $args = array(
-        'post_type'  => 'room',
-        'posts_per_page' => -1,
-        'meta_query' => array(
-            array(
-                'key' => 'rang',
-                'value' => '21-25',
-                'compare' => 'LIKE'
-            )
-        ),
-        'tax_query' => array(
-            array(
-                'taxonomy' => 'branchs',
-                'field'    => 'slug',
-                'terms'    => $branch,
-            )
-        ),
-    );
-    $the_query = new WP_Query( $args );
-    $room_xxxl = false;
-    if( $the_query->have_posts() ){
-        while ( $the_query->have_posts() ) {
-            $the_query->the_post();
-            $check_booking = check_room_has_booking($date, get_the_ID());
-            if( $check_booking <= 0 ){
-                $room_xxxl = true;
-            }
-        }
-        wp_reset_postdata();
-    }
-    ?>
-    <div class="radio-group">
-        <input type="radio" class="people-num" name="num" value="<?php echo $room_xxxl == false ? 'not-data': '21-25'; ?>">
-        <div class="detail">
-            <h3>21-25</h3>
-        </div>
-    </div>
-    <?php
     exit();
 }
 add_action('wp_ajax_nopriv_get_people_number', 'get_people_number');
